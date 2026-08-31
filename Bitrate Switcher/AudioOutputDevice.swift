@@ -87,16 +87,25 @@ enum AudioOutputDevice {
     }
 
     /// Picks the best device rate to represent a detected source rate:
-    /// exact match if available, otherwise the smallest supported integer multiple
-    /// (keeps 44.1 vs 48 kHz families aligned), otherwise the closest supported rate.
+    /// exact match if available, otherwise the highest supported rate in the same
+    /// base family (44.1 kHz: 44.1/88.2/176.4/352.8 vs 48 kHz: 48/96/192/384),
+    /// otherwise the highest supported rate overall.
     nonisolated static func bestSupportedRate(for detected: Double, among supported: [Double]) -> Double? {
         guard !supported.isEmpty else { return nil }
         if let exact = supported.first(where: { abs($0 - detected) < 1 }) { return exact }
-        let multiples = supported
-            .filter { $0 >= detected && abs(($0 / detected).rounded() * detected - $0) < 1 }
-            .sorted()
-        if let smallestMultiple = multiples.first { return smallestMultiple }
-        return supported.min(by: { abs($0 - detected) < abs($1 - detected) })
+        if let base = [44100.0, 48000.0].first(where: { isRelated(detected, base: $0) }) {
+            let family = supported.filter { isRelated($0, base: base) }
+            if let highestInFamily = family.max() { return highestInFamily }
+        }
+        return supported.max()
+    }
+
+    /// Whether `rate` belongs to the given base family, i.e. it is an integer
+    /// multiple of `base` (44.1 kHz → 44.1/88.2/176.4/…, 48 kHz → 48/96/192/…).
+    private nonisolated static func isRelated(_ rate: Double, base: Double) -> Bool {
+        guard base > 0 else { return false }
+        let ratio = rate / base
+        return ratio >= 1 && abs(ratio.rounded() - ratio) < 0.001
     }
 
     /// Formats a rate in Hz as a compact kHz string, e.g. `44.1 kHz`, `96 kHz`.

@@ -49,6 +49,12 @@ final class SwitcherController {
     private static let autoKey = "autoSwitchEnabled"
     private static let maxLogEntries = 200
 
+    /// The nominal-sample-rate listener currently installed, and the device it's on.
+    /// Setting the rate is asynchronous, so we watch for the change to land rather
+    /// than trusting the value read immediately after `setSampleRate`.
+    private var rateListenerBlock: AudioObjectPropertyListenerBlock?
+    private var rateListenerDevice: AudioObjectID?
+
     // MARK: - Init
 
     init() {
@@ -68,11 +74,13 @@ final class SwitcherController {
     /// Re-reads the current default output device's name, rate and capabilities.
     func refreshDevice() {
         guard let device = AudioOutputDevice.defaultDeviceID else {
+            removeRateListener()
             deviceName = "No output device"
             currentDeviceRate = nil
             supportedRates = []
             return
         }
+        if device != rateListenerDevice { installRateListener(on: device) }
         deviceName = AudioOutputDevice.name(of: device)
         currentDeviceRate = AudioOutputDevice.currentSampleRate(of: device)
         supportedRates = AudioOutputDevice.supportedSampleRates(of: device)
@@ -137,6 +145,39 @@ final class SwitcherController {
                 self?.log("Output device changed.")
             }
         }
+    }
+
+    // MARK: - Nominal-sample-rate listener
+
+    /// Watches the current device's nominal sample rate so `currentDeviceRate`
+    /// reflects the value after the (asynchronous) change has actually landed,
+    /// as well as changes made by other apps.
+    private func installRateListener(on device: AudioObjectID) {
+        removeRateListener()
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, let device = AudioOutputDevice.defaultDeviceID else { return }
+                self.currentDeviceRate = AudioOutputDevice.currentSampleRate(of: device)
+            }
+        }
+        AudioObjectAddPropertyListenerBlock(device, &address, DispatchQueue.main, block)
+        rateListenerBlock = block
+        rateListenerDevice = device
+    }
+
+    private func removeRateListener() {
+        guard let block = rateListenerBlock, let device = rateListenerDevice else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectRemovePropertyListenerBlock(device, &address, DispatchQueue.main, block)
+        rateListenerBlock = nil
+        rateListenerDevice = nil
     }
 
     // MARK: - Logging
